@@ -103,7 +103,7 @@ def render_tldr(spec: dict) -> str:
     items = "\n".join(f"          <li>{esc(x)}</li>" for x in spec.get("tldr", []))
     return f"""      <section class="tldr" aria-labelledby="tldr-title">
         <h2 id="tldr-title"><span aria-hidden="true">⚡</span> 한 줄 요약</h2>
-        <ul>
+        <ul class="tldr-list">
 {items}
         </ul>
       </section>"""
