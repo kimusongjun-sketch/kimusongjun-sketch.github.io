@@ -15,6 +15,17 @@
         --preview ../downloads/smartpick-earphones-short-preview.png \
         --frames 1,5,10,14 --dump-dir ../tmp/smartpick_short/bluetooth-earphones-under-50k
 
+    # 제품 일러스트(흰 배경 PNG) 합성 경로를 직접 지정 (대본 JSON의 illustration 설정을 덮어씀)
+    python3 scripts/make_short.py bluetooth-earphones-under-50k --illustration assets/earbuds-3d.png
+
+일러스트 합성 (선택)
+--------------------
+`scripts/shorts/<slug>.json` 의 `illustration` 에 이미지 경로와 컷별 배치를 적으면
+1컷(후킹) 우측 상단 원형 배지와 2컷(추천 1위) 흰 카드 우측에 제품 일러스트를 합성한다.
+순백색 배경은 가장자리 플러드필로 투명(alpha) 처리하고 경계를 부드럽게 페더링하며,
+합성 박스도 레이아웃 로그에 기록해 글자와 겹치면 자동으로 경고한다.
+`--illustration PATH` 로 경로만 덮어쓸 수 있고 `--no-illustration` 으로 끌 수 있다.
+
 동작
 ----
 1. `data/specs/<slug>.json` 에서 제품명·가격·특징을 읽는다.
@@ -29,7 +40,7 @@
 
 컷 구성(4컷 고정)
 ------------------
-1) hook    — 후킹: 예산·품목 + "뭘 사야 후회 없을까?" + "배송비 포함 TOP N" 배지
+1) hook    — 후킹: 예산·품목 + "뭘 사야 후회 없을까?" + "배송비 포함 TOP N" 배지 (+ 우측 상단 제품 배지)
 2) pick    — 추천 1위 카드: 모델명·가격·스펙 타일 3개·2위 대비 차액 배너
 3) compare — 나머지 3종 카드 3장: 태그·모델명·가격·한 줄 스펙
 4) cta     — 프로필 링크(SmartPick)·계정 핸들·가격 기준 고지
@@ -335,6 +346,146 @@ def draw_pill(base: Image.Image, cx: float, cy: float, text: str, font, bg, tx,
            stroke_fill=tx if stroke else None)
     log_box(label or ("pill:" + text[:14]), (x0, y0, x0 + bw, y0 + h))
     return (x0, y0, x0 + bw, y0 + h)
+
+
+# --------------------------------------------------------------------------- #
+# 제품 일러스트: 흰 배경 제거(알파) + 컷별 합성
+# --------------------------------------------------------------------------- #
+_ILLUS_RAW_CACHE: dict[str, Image.Image] = {}
+_ILLUS_RESIZED_CACHE: dict[tuple[str, int], Image.Image] = {}
+
+
+def resolve_asset_path(src: str) -> Path:
+    """일러스트 경로를 저장소 루트 → 작업공간 루트 → 현재 폴더 순으로 찾는다."""
+    p = Path(src)
+    cands = [p] if p.is_absolute() else [REPO_ROOT / p, WORKSPACE_ROOT / p, Path.cwd() / p]
+    for c in cands:
+        if c.is_file():
+            return c.resolve()
+    raise SystemExit(f"[오류] 일러스트 이미지를 찾지 못했습니다: {src}")
+
+
+def cutout_white_background(src: Image.Image, white_thresh: int = 242) -> Image.Image:
+    """순백색 배경을 가장자리 플러드필로 제거하고 경계를 부드럽게 만든 RGBA 컷아웃."""
+    rgb = src.convert("RGB")
+    arr = np.asarray(rgb).astype(np.int16)
+    mn = arr.min(axis=2)
+    cand = np.ascontiguousarray((mn >= white_thresh).astype(np.uint8) * 255)
+    mask = Image.fromarray(cand, "L").copy()  # copy() 로 쓰기 가능하게 만들어야 floodfill 이 동작
+    mw, mh = mask.size
+    # 네 모서리에서 연결된 흰색 영역만 배경 처리(제품 내부 하이라이트는 건드리지 않음)
+    for xy in ((0, 0), (mw - 1, 0), (0, mh - 1), (mw - 1, mh - 1)):
+        if mask.getpixel(xy) == 255:
+            ImageDraw.floodfill(mask, xy, 128, thresh=0)
+    bg = np.asarray(mask) == 128
+    alpha = (~bg).astype(np.float32)
+    # 경계 페더링(1px 내외 안티에일리어싱)
+    soft = np.asarray(
+        Image.fromarray(np.clip(alpha * 255.0, 0, 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(1.1))
+    ).astype(np.float32) / 255.0
+    # 흰 배경과 섞인 경계 픽셀은 색을 되돌려 흰 테두리(halo)를 줄인다
+    a3 = soft[:, :, None]
+    col = arr.astype(np.float32)
+    decon = np.where(a3 > 0.02, (col - (1.0 - a3) * 255.0) / np.maximum(a3, 0.02), col)
+    decon = np.clip(decon, 0, 255)
+    out = np.dstack([decon.astype(np.uint8), np.clip(soft * 255.0, 0, 255).astype(np.uint8)])
+    im = Image.fromarray(out, "RGBA")
+    # 내용물 경계로 타이트하게 크롭
+    ys, xs = np.where(soft > 0.04)
+    if xs.size:
+        pad = 4
+        im = im.crop((max(0, int(xs.min()) - pad), max(0, int(ys.min()) - pad),
+                      min(mw, int(xs.max()) + 1 + pad), min(mh, int(ys.max()) + 1 + pad)))
+    return im
+
+
+def load_illustration(src: str, size: int) -> Image.Image:
+    """일러스트를 흰 배경 제거 후 최대 변이 size 가 되도록 축소한 RGBA 이미지(캐시)."""
+    path = resolve_asset_path(src)
+    key = (str(path), int(size))
+    if key not in _ILLUS_RESIZED_CACHE:
+        cut = _ILLUS_RAW_CACHE.get(str(path))
+        if cut is None:
+            cut = cutout_white_background(Image.open(path))
+            _ILLUS_RAW_CACHE[str(path)] = cut
+        w, h = cut.size
+        k = float(size) / max(w, h, 1)
+        nw, nh = max(1, int(round(w * k))), max(1, int(round(h * k)))
+        _ILLUS_RESIZED_CACHE[key] = cut.resize((nw, nh), Image.LANCZOS)
+    return _ILLUS_RESIZED_CACHE[key]
+
+
+def parse_illustration_config(script: dict, cli_src: str | None = None) -> dict | None:
+    """대본 JSON의 illustration 설정(+CLI --illustration)을 정리한다.
+
+    반환 예: {"src": "assets/earbuds-3d.png", "cuts": {"hook": {...}, "pick": {...}}}
+    """
+    cfg = script.get("illustration")
+    if cli_src:
+        cfg = {"src": cli_src}
+    if not cfg:
+        return None
+    if isinstance(cfg, str):
+        cfg = {"src": cfg}
+    src = cfg.get("src") or cfg.get("path")
+    if not src:
+        return None
+    has_cut_keys = any(k in cfg for k in ("hook", "pick"))
+    cuts: dict[str, dict] = {}
+    for cut in ("hook", "pick"):
+        v = cfg.get(cut, None)
+        if not has_cut_keys:
+            v = True  # 경로만 주면 1·2컷 모두 기본 배치로 합성
+        if not v:
+            continue
+        cuts[cut] = dict(v) if isinstance(v, dict) else {}
+    if not cuts:
+        return None
+    return {"src": str(src), "cuts": cuts}
+
+
+def draw_illustration_piece(base: Image.Image, cut: Image.Image, cx: float, cy: float, *,
+                            halo: bool = True, halo_color=(219, 234, 254), halo_alpha: int = 150,
+                            halo_pad: int = 26, shadow: bool = True, label: str = "illustration") -> tuple[int, int, int, int]:
+    """흰 카드 위 등에 제품 컷아웃을 합성한다. 뒤에 은은한 원형 글로우와 아래 부드러운 그림자를 깐다."""
+    w, h = cut.size
+    x0 = int(round(cx - w / 2))
+    y0 = int(round(cy - h / 2))
+    if shadow:
+        sw, sh = w * 0.78, max(14.0, h * 0.13)
+        sy = y0 + h - sh * 0.15
+        sh_layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        ImageDraw.Draw(sh_layer).ellipse((cx - sw / 2, sy - sh / 2, cx + sw / 2, sy + sh / 2),
+                                         fill=(15, 33, 92, 78))
+        sh_layer = sh_layer.filter(ImageFilter.GaussianBlur(max(6, int(h * 0.055))))
+        base.alpha_composite(sh_layer)
+    if halo:
+        r = max(w, h) / 2 + halo_pad
+        halo_layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        ImageDraw.Draw(halo_layer).ellipse((cx - r, cy - r, cx + r, cy + r), fill=(*halo_color, halo_alpha))
+        halo_layer = halo_layer.filter(ImageFilter.GaussianBlur(max(8, int(r * 0.22))))
+        base.alpha_composite(halo_layer)
+    base.alpha_composite(cut, (x0, y0))
+    log_box(label, (x0, y0, x0 + w, y0 + h))
+    return (x0, y0, x0 + w, y0 + h)
+
+
+def draw_round_badge(base: Image.Image, cut: Image.Image, cx: float, cy: float, diameter: float, *,
+                     fill=C_WHITE, outline=(191, 219, 254), outline_w: int = 5,
+                     label: str = "hook.illustration") -> tuple[float, float, float, float]:
+    """둥근 흰 배지(스티커) 안에 제품 컷아웃을 합성한다."""
+    r = diameter / 2.0
+    sh = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).ellipse((cx - r - 4, cy - r + 8, cx + r + 4, cy + r + 20), fill=(0, 0, 0, 105))
+    sh = sh.filter(ImageFilter.GaussianBlur(14))
+    base.alpha_composite(sh)
+    d = D(base)
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill, outline=outline, width=outline_w)
+    cw, ch = cut.size
+    base.alpha_composite(cut, (int(round(cx - cw / 2)), int(round(cy - ch / 2))))
+    bb = (cx - r, cy - r, cx + r, cy + r)
+    log_box(label, bb)
+    return bb
 
 
 # --------------------------------------------------------------------------- #
@@ -794,7 +945,7 @@ def paste_caption(img: Image.Image, cap: dict, local_t: float, pop: float = 0.24
 # --------------------------------------------------------------------------- #
 # 컷별 프레임 렌더러 (정적 베이스 이미지 + 자막 레이어)
 # --------------------------------------------------------------------------- #
-def render_hook(date_label: str, hook: dict) -> tuple[Image.Image, dict]:
+def render_hook(date_label: str, hook: dict, illus: dict | None = None) -> tuple[Image.Image, dict]:
     global _CURRENT_CUT
     _CURRENT_CUT = "1.hook"
     base = make_background()
@@ -868,11 +1019,24 @@ def render_hook(date_label: str, hook: dict) -> tuple[Image.Image, dict]:
         bb = d.textbbox((W / 2, by0 + bh + 34), sub, font=f_s, anchor="mt")
         log_box("hook.sub", bb)
 
+    # 5) 우측 상단 제품 일러스트 배지 (선택)
+    hcfg = (illus or {}).get("cuts", {}).get("hook")
+    if hcfg is not None:
+        diameter = float(hcfg.get("diameter", 160))
+        isz = int(hcfg.get("size", int(round(diameter * 0.80))))
+        cut = load_illustration(illus["src"], isz)
+        icx = float(hcfg.get("cx", 922))
+        icy = float(hcfg.get("cy", 370))
+        draw_round_badge(base, cut, icx, icy, diameter,
+                         outline=hcfg.get("outline", (191, 219, 254)),
+                         outline_w=int(hcfg.get("outline_w", 5)),
+                         label="hook.illustration")
+
     cap = build_caption_layer(hook.get("caption", []))
     return base, cap
 
 
-def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
+def render_pick(date_label: str, pk: dict, illus: dict | None = None) -> tuple[Image.Image, dict]:
     global _CURRENT_CUT
     _CURRENT_CUT = "2.pick"
     base = make_background()
@@ -890,8 +1054,31 @@ def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
     pad = 52
     L, R = cx0 + pad, cx1 - pad  # 108 .. 972
 
-    # 행1: 좌측 배지 + 우측 리뷰
+    # 2컷 일러스트 배치: 카드 우측 열을 비워 두고 글자 폭을 그 왼쪽으로 제한한다
+    pick_illus = None
+    TR = R  # 텍스트 오른쪽 한계
+    pcfg = (illus or {}).get("cuts", {}).get("pick")
+    if pcfg is not None:
+        cut = load_illustration(illus["src"], int(pcfg.get("size", 276)))
+        cw, ch = cut.size
+        gap = int(pcfg.get("gap", 24))
+        TR = R - cw - gap
+        icx = float(pcfg.get("cx", R - cw / 2))
+        icy = float(pcfg.get("cy", cy0 + 282))
+        pick_illus = (pcfg, cut, icx, icy)
+        if pcfg.get("draw_behind", True):
+            draw_illustration_piece(base, cut, icx, icy,
+                                    halo=bool(pcfg.get("halo", True)),
+                                    halo_color=tuple(pcfg.get("halo_color", (219, 234, 254))),
+                                    halo_alpha=int(pcfg.get("halo_alpha", 150)),
+                                    halo_pad=int(pcfg.get("halo_pad", 26)),
+                                    shadow=bool(pcfg.get("shadow", True)),
+                                    label="pick.illustration")
+            d = D(base)
+
+    # 행1: 좌측 배지 + 우측 리뷰 (일러스트가 있으면 무료배송 칩도 배지 옆에)
     bd = pk.get("badge", "")
+    badge_end = L
     if bd:
         f_bd = F(31, True)
         bw = int(math.ceil(d.textlength(bd, font=f_bd) + 52))
@@ -899,11 +1086,22 @@ def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
         d.rounded_rectangle((L, cy0 + 40, L + bw, cy0 + 40 + bh), radius=bh // 2, fill=C_BRAND)
         d.text((L + bw / 2, cy0 + 40 + bh / 2), bd, font=f_bd, fill=C_WHITE, anchor="mm")
         log_box("pick.badge", (L, cy0 + 40, L + bw, cy0 + 40 + bh))
+        badge_end = L + bw
     rv = pk.get("review", "")
     if rv:
         f_r = F(30, True)
         d.text((R, cy0 + 67), rv, font=f_r, fill=C_INK_SOFT, anchor="rm")
         log_box("pick.review", d.textbbox((R, cy0 + 67), rv, font=f_r, anchor="rm"))
+
+    ship = pk.get("ship", "")
+    if ship and pick_illus is not None:
+        f_sh = F(32, True)
+        bw = int(math.ceil(d.textlength(ship, font=f_sh) + 46))
+        bh = 54
+        sx0 = badge_end + 14 if bd else L
+        d.rounded_rectangle((sx0, cy0 + 40, sx0 + bw, cy0 + 40 + bh), radius=bh // 2, fill=(220, 252, 231))
+        d.text((sx0 + bw / 2, cy0 + 40 + bh / 2), ship, font=f_sh, fill=(21, 128, 61), anchor="mm")
+        log_box("pick.ship", (sx0, cy0 + 40, sx0 + bw, cy0 + 40 + bh))
 
     # 브랜드(작게) + 모델명(크게)
     y = cy0 + 118
@@ -916,7 +1114,7 @@ def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
     model = pk.get("model", "")
     msz = 96
     f_m = F(msz, True)
-    while d.textlength(model, font=f_m) + bold_stroke(msz) * 2 > (R - L) and msz > 54:
+    while d.textlength(model, font=f_m) + bold_stroke(msz) * 2 > (TR - L) and msz > 54:
         msz -= 4
         f_m = F(msz, True)
     mst = bold_stroke(msz)
@@ -930,7 +1128,7 @@ def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
     price = pk.get("price", "")
     psz = 146
     f_p = F(psz, True)
-    while d.textlength(price, font=f_p) + bold_stroke(psz) * 2 > 630 and psz > 84:
+    while d.textlength(price, font=f_p) + bold_stroke(psz) * 2 > (TR - L) and psz > 84:
         psz -= 6
         f_p = F(psz, True)
     pst = bold_stroke(psz)
@@ -940,9 +1138,8 @@ def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
     bb = d.textbbox((L, y), price, font=f_p, anchor="lt", stroke_width=pst)
     log_box("pick.price", bb)
 
-    ship = pk.get("ship", "")
     right_y = y + 10
-    if ship:
+    if ship and pick_illus is None:
         f_sh = F(32, True)
         bw = int(math.ceil(d.textlength(ship, font=f_sh) + 46))
         bh = 54
@@ -955,7 +1152,11 @@ def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
     y_note = max(bb[3] + 12, right_y + 6)
     note = pk.get("note", "")
     if note:
-        f_nt = F(29, True)
+        nsz = 29
+        f_nt = F(nsz, True)
+        while d.textlength(note, font=f_nt) > (TR - L) and nsz > 22:
+            nsz -= 1
+            f_nt = F(nsz, True)
         d.text((L, y_note), note, font=f_nt, fill=C_INK_SOFT, anchor="lt")
         log_box("pick.note", d.textbbox((L, y_note), note, font=f_nt, anchor="lt"))
         y_note = d.textbbox((L, y_note), note, font=f_nt, anchor="lt")[3] + 10
@@ -967,10 +1168,10 @@ def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
     div_y = min(tiles_top - 26, y_note + 12)
     d.line((L, div_y, R, div_y), fill=(219, 228, 246), width=2)
     if tiles:
-        gap = 21
-        tw = (R - L - gap * (len(tiles) - 1)) // len(tiles)
+        gap_t = 21
+        tw = (R - L - gap_t * (len(tiles) - 1)) // len(tiles)
         for i, (lab, val) in enumerate(tiles):
-            tx0 = L + i * (tw + gap)
+            tx0 = L + i * (tw + gap_t)
             ty0 = tiles_top
             d.rounded_rectangle((tx0, ty0, tx0 + tw, ty0 + tile_h), radius=28, fill=C_TILE,
                                 outline=C_TILE_LINE, width=2)
@@ -999,6 +1200,16 @@ def render_pick(date_label: str, pk: dict) -> tuple[Image.Image, dict]:
                             outline=(*C_YELLOW, 190), width=2)
         draw_segs(d, W / 2, by0 + bh / 2, segs, f_bn, (255, 248, 222), C_YELLOW, anchor="mm")
         log_box("pick.banner", (bx0, by0, bx0 + bw, by0 + bh))
+
+    # 일러스트를 글자 앞에 그리지 않는 설정(draw_behind=False)이면 여기서 합성
+    if pick_illus is not None and not pick_illus[0].get("draw_behind", True):
+        pcfg2, cut2, icx2, icy2 = pick_illus
+        draw_illustration_piece(base, cut2, icx2, icy2,
+                                halo=bool(pcfg2.get("halo", True)),
+                                halo_alpha=int(pcfg2.get("halo_alpha", 150)),
+                                shadow=bool(pcfg2.get("shadow", True)),
+                                label="pick.illustration")
+        d = D(base)
 
     cap = build_caption_layer(pk.get("caption", []))
     return base, cap
@@ -1277,8 +1488,10 @@ def main(argv=None) -> int:
     ap.add_argument("--out", help="출력 MP4 경로 (기본: downloads/smartpick-<slug>-short.mp4)")
     ap.add_argument("--preview", help="대표 미리보기 PNG 경로 (기본: <out>-preview.png)")
     ap.add_argument("--voice", default=DEFAULT_VOICE, help=f"edge_tts 한국어 음성 (기본 {DEFAULT_VOICE})")
-    ap.add_argument("--rate", default=DEFAULT_RATE, help=f"edge_tts 말하기 속도 (기본 {DEFAULT_RATE})")
+    ap.add_argument("--rate", default=DEFAULT_RATE, help=f"edge_tts 말하기 속도 (기본 {DEFAULT_RATE.replace('%', '%%')})")
     ap.add_argument("--frames", default="", help="검수용 프레임을 뽑을 초 목록 (쉼표 구분, 예: 1,5,10,14)")
+    ap.add_argument("--illustration", help="합성할 제품 일러스트 이미지 경로 (대본 JSON illustration 설정 덮어씀)")
+    ap.add_argument("--no-illustration", action="store_true", help="일러스트 합성 끄기")
     ap.add_argument("--dump-dir", help="검수 프레임 저장 폴더 (기본: tmp/smartpick_short/<slug>)")
     ap.add_argument("--preview-at", type=float, help="미리보기 PNG로 저장할 시각(초). 기본은 추천 1위 컷 중간")
     ap.add_argument("--gap", type=float, default=0.14, help="컷 사이 무음 간격(초)")
@@ -1328,9 +1541,12 @@ def main(argv=None) -> int:
 
     # ---- 2) 컷별 베이스 이미지 + 자막 레이어 ------------------------
     print("[4/5] 프레임 드로잉")
+    illus = None if args.no_illustration else parse_illustration_config(script, args.illustration)
+    if illus:
+        print(f"      일러스트: {illus['src']} → 컷 {', '.join(sorted(illus['cuts']))}")
     LAYOUT_LOG.clear()
-    hook_base, hook_cap = render_hook(meta["date_label"], script["hook"])
-    pick_base, pick_cap = render_pick(meta["date_label"], script["pick"])
+    hook_base, hook_cap = render_hook(meta["date_label"], script["hook"], illus)
+    pick_base, pick_cap = render_pick(meta["date_label"], script["pick"], illus)
     cmp_base, cmp_cap = render_compare(meta["date_label"], script["compare"])
     cta_base, cta_cap = render_cta(meta["date_label"], script["cta"])
     bases = [hook_base, pick_base, cmp_base, cta_base]
@@ -1344,7 +1560,7 @@ def main(argv=None) -> int:
         for p in problems:
             print("       ·", p)
     else:
-        print(f"      레이아웃 검증 통과: 텍스트 {len(LAYOUT_LOG)}개 모두 안전영역({SAFE_TOP}~{SAFE_BOTTOM}) 안, 겹침 없음")
+        print(f"      레이아웃 검증 통과: 요소 {len(LAYOUT_LOG)}개 모두 안전영역({SAFE_TOP}~{SAFE_BOTTOM}) 안, 겹침 없음")
 
     # ---- 3) 인코딩 ---------------------------------------------------
     print("[5/5] FFmpeg 인코딩")

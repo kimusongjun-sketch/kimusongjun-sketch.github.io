@@ -1,5 +1,22 @@
 {
   "_comment": "SmartPick 2호 글 첫 쇼츠·릴스 대본. make_short.py 의 spec 자동 대본 위에 덮어쓴다. **텍스트** 는 노랑 강조.",
+  "illustration": {
+    "_comment": "제품 일러스트(순백색 배경 PNG) 합성 설정. 흰 배경은 자동으로 알파 처리된다.",
+    "src": "assets/earbuds-3d.png",
+    "hook": {
+      "diameter": 160,
+      "size": 128,
+      "cx": 922,
+      "cy": 370
+    },
+    "pick": {
+      "size": 276,
+      "gap": 24,
+      "cy": 720,
+      "halo": true,
+      "shadow": true
+    }
+  },
   "hook": {
     "eyebrow": "블루투스 이어폰 · 5만 원 미만",
     "headline": [
