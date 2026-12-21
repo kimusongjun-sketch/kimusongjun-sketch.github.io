@@ -1,0 +1,10 @@
+{
+  "name": "가성비 팩트체크 · SmartPick",
+  "short_name": "SmartPick",
+  "tagline": "가성비 가전·생활용품을 실제 스펙과 배송비 포함 총액으로 비교합니다",
+  "description": "20만 원 미만 43인치 TV처럼 '싸 보이는 가격' 뒤의 배송비·해상도·스마트 기능을 대조해 진짜 가성비만 골라 비교하는 가성비 가전·생활용품 실측 비교 허브입니다.",
+  "url": "https://kimusongjun-sketch.github.io",
+  "repo_url": "https://github.com/kimusongjun-sketch/kimusongjun-sketch.github.io",
+  "owner": "kimusongjun-sketch",
+  "language": "ko-KR"
+}
