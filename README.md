@@ -35,7 +35,9 @@ GitHub Pages로 바로 서빙되며, AI(또는 사람)가 비교 글 데이터(J
 │       └── 43inch-tv-under-200k.json   # 1호 글 데이터 스펙
 └── scripts/
     ├── publish_post.py            # ★ 글 발행 도구 (글 HTML · index 카드 · 매니페스트 · sitemap)
-    └── make_og.py                 # OG 공유 이미지 생성기 (Pillow 필요)
+    ├── make_og.py                 # OG 공유 이미지 생성기 (Pillow 필요)
+    ├── make_short.py              # ★ 15초 세로 쇼츠·릴스(1080×1920) 생성기 (edge_tts + Pillow + FFmpeg, 무료)
+    └── shorts/<slug>.json         # 글별 쇼츠 대본·카피 덮어쓰기 (선택, 없으면 spec 자동 대본)
 ```
 
 > `index.html` 의 `<!-- POSTS:START -->` ~ `<!-- POSTS:END -->` 사이는 스크립트가 관리합니다.
@@ -91,6 +93,21 @@ python3 scripts/publish_post.py data/specs/<slug>.json --commit --push
 gh api repos/kimusongjun-sketch/kimusongjun-sketch.github.io/pages --jq '.status, .html_url'
 curl -I https://kimusongjun-sketch.github.io/posts/<slug>.html
 ```
+
+### ⑤ 15초 쇼츠·릴스(1080×1920) 만들기 (선택 · 무료)
+새 글 데이터(`data/specs/<slug>.json`)를 그대로 읽어 4컷(후킹 → 추천 1위 → 나머지 3종 → CTA) 세로 영상을 만듭니다.
+`edge_tts` + `Pillow` + `ffmpeg` 만 쓰므로 유료 API·크레딧이 들지 않습니다.
+```bash
+# 1) scripts/shorts/<slug>.json 에 다듬은 내레이션·카피를 적는다(없으면 spec 자동 대본 · 뼈대용)
+# 2) 렌더링 (영상·미리보기 PNG·검수 프레임 저장)
+python3 scripts/make_short.py <slug> \
+  --out ../downloads/smartpick-<slug>-short.mp4 \
+  --preview ../downloads/smartpick-<slug>-short-preview.png \
+  --frames 1,5,10,14 --dump-dir ../tmp/smartpick_short/<slug>
+```
+- 음성: `ko-KR-SunHiNeural`, rate `+20%`(기본). 컷 전환은 실제 오디오 길이에 맞춰 자동 동기화.
+- 안전 영역: 상단 150px·하단 320px 여백을 비우고, 렌더링 후 텍스트 겹침·이탈을 자동 검사합니다.
+- 유튜브·인스타 업로드는 하지 않습니다. 검수 프레임을 눈으로 확인한 뒤 컨펌 후 업로드합니다.
 
 ### ⑤ 검색엔진 등록 (최초 1회)
 1. [Google Search Console](https://search.google.com/search-console) → 속성 추가 → **URL 접두어** `https://kimusongjun-sketch.github.io/`
