@@ -58,6 +58,8 @@ import copy
 import hashlib
 import json
 import math
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -87,8 +89,24 @@ SR = 48000  # 오디오 샘플레이트(모노 작업 후 AAC 스테레오로 �
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 WORKSPACE_ROOT = REPO_ROOT.parent
-DEFAULT_DOWNLOAD_DIR = WORKSPACE_ROOT / "downloads"
-TMP_ROOT = WORKSPACE_ROOT / "tmp" / "smartpick_short"
+
+
+def _is_workspace_layout() -> bool:
+    """Pickle 작업공간(저장소 옆 memory/·downloads/ 가 있는 구조)인지 판별한다.
+
+    Windows 는 대소문자를 구분하지 않아 사용자 폴더의 Downloads 를 작업공간 downloads/ 로
+    오인할 수 있으므로 memory/ 폴더도 함께 확인한다. 노트북 단독 클론이면 False.
+    """
+    return (WORKSPACE_ROOT / "memory").is_dir() and (WORKSPACE_ROOT / "downloads").is_dir()
+
+
+# 기본 출력·임시 폴더:
+#  - Pickle 작업공간: 작업공간 공용 downloads/ · tmp/
+#  - Windows 노트북 등 단독 클론: 저장소 안 output/ · tmp/ (둘 다 .gitignore 처리)
+_BASE_OUT = (WORKSPACE_ROOT / "downloads") if _is_workspace_layout() else (REPO_ROOT / "output")
+_BASE_TMP = (WORKSPACE_ROOT / "tmp") if _is_workspace_layout() else (REPO_ROOT / "tmp")
+DEFAULT_DOWNLOAD_DIR = _BASE_OUT
+TMP_ROOT = _BASE_TMP / "smartpick_short"
 
 SITE = "SmartPick"
 SITE_URL = "kimusongjun-sketch.github.io"
@@ -96,20 +114,69 @@ DEFAULT_HANDLES = ["유튜브 @smartpick_factcheck", "인스타 @smartpickkr"]
 DEFAULT_VOICE = "ko-KR-SunHiNeural"
 DEFAULT_RATE = "+20%"
 
+
+def _win_font_dirs() -> list[Path]:
+    """Windows 기본·사용자 설치 글꼴 폴더. 비 Windows 에서는 존재하지 않는 경로가 된다."""
+    dirs = [Path(os.environ.get("WINDIR") or "C:/Windows") / "Fonts"]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        dirs.append(Path(local) / "Microsoft" / "Windows" / "Fonts")
+    return dirs
+
+
+_WIN_FONT_DIRS = _win_font_dirs()
+WIN_FONTS = _WIN_FONT_DIRS[0]
+
 FONT_BOLD_CANDIDATES = [
     WORKSPACE_ROOT / "assets_fonts" / "NanumGothic-Bold.ttf",
     "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
     "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.ttf",
+    # Windows: 맑은 고딕(기본 설치) → 사용자 설치 나눔고딕 BOM(굵게) → 맑은 고딕(대체)
+    WIN_FONTS / "malgunbd.ttf",
+    *[d / "NanumGothicBold.ttf" for d in _WIN_FONT_DIRS],
+    *[d / "NanumGothic-Bold.ttf" for d in _WIN_FONT_DIRS],
+    WIN_FONTS / "malgun.ttf",
+    # macOS(선택)
+    Path("/System/Library/Fonts/AppleSDGothicNeo.ttc"),
 ]
 FONT_REG_CANDIDATES = [
     WORKSPACE_ROOT / "assets_fonts" / "NanumGothic-Regular.ttf",
     "/usr/share/fonts/truetype/nanum/NanumGothicRegular.ttf",
+    "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
     "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.ttf",
+    # Windows: 맑은 고딕(기본 설치) → 사용자 설치 나눔고딕
+    WIN_FONTS / "malgun.ttf",
+    *[d / "NanumGothic.ttf" for d in _WIN_FONT_DIRS],
+    *[d / "NanumGothic-Regular.ttf" for d in _WIN_FONT_DIRS],
+    # macOS(선택)
+    Path("/System/Library/Fonts/AppleSDGothicNeo.ttc"),
 ]
 LOGO_CANDIDATES = [
     WORKSPACE_ROOT / "smartpick-screenshots" / "smartpick-logo-800.png",
     REPO_ROOT / "assets" / "og-default.png",
 ]
+
+
+def _find_exe(name: str) -> str:
+    """PATH 에서 실행 파일을 찾는다. Windows 는 winget 설치 직후 PATH 미반영을 대비해 흔한 위치도 본다."""
+    found = shutil.which(name)
+    if found:
+        return found
+    cands: list[Path] = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        cands.append(Path(local) / "Microsoft" / "WinGet" / "Links" / f"{name}.exe")
+    for pf in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if pf:
+            cands.append(Path(pf) / "ffmpeg" / "bin" / f"{name}.exe")
+    for c in cands:
+        if c.is_file():
+            return str(c)
+    return name
+
+
+FFMPEG = _find_exe("ffmpeg")
+FFPROBE = _find_exe("ffprobe")
 
 
 def _first_existing(paths) -> Path:
@@ -118,6 +185,20 @@ def _first_existing(paths) -> Path:
         if p.is_file():
             return p
     raise SystemExit("[오류] 필요한 파일을 찾지 못했습니다: " + ", ".join(str(p) for p in paths))
+
+
+def _configure_console() -> None:
+    """파이프·로그 파일로 리다이렉트된 출력에서도 한글이 깨지지 않게 UTF-8 로 맞춘다."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if hasattr(stream, "reconfigure") and not stream.isatty():
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
+def _missing_tools() -> list[str]:
+    return [n for n, exe in (("ffmpeg", FFMPEG), ("ffprobe", FFPROBE)) if not Path(exe).is_file()]
 
 
 FONT_BOLD = _first_existing(FONT_BOLD_CANDIDATES)
@@ -660,12 +741,12 @@ def build_script(slug: str) -> tuple[dict, dict, dict]:
     spec_path = REPO_ROOT / "data" / "specs" / f"{slug}.json"
     if not spec_path.is_file():
         raise SystemExit(f"[오류] spec 파일이 없습니다: {spec_path}")
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
     script = auto_script(spec)
     override_path = SCRIPT_DIR / "shorts" / f"{slug}.json"
     override = {}
     if override_path.is_file():
-        override = json.loads(override_path.read_text(encoding="utf-8"))
+        override = json.loads(override_path.read_text(encoding="utf-8-sig"))
         script = deep_merge(script, override)
     basis = spec.get("price_basis_date") or spec.get("published_at") or ""
     meta = {
@@ -718,7 +799,7 @@ def synth_tts(text: str, voice: str, rate: str, cache_dir: Path) -> Path:
 def decode_pcm(mp3: Path, sr: int = SR) -> np.ndarray:
     """mp3 → 48kHz 모노 int16 배열."""
     p = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", str(mp3), "-f", "s16le", "-ac", "1", "-ar", str(sr), "-"],
+        [FFMPEG, "-v", "error", "-i", str(mp3), "-f", "s16le", "-ac", "1", "-ar", str(sr), "-"],
         check=True, capture_output=True,
     )
     return np.frombuffer(p.stdout, dtype=np.int16).astype(np.int16)
@@ -1409,7 +1490,7 @@ def encode_video(out_mp4: Path, wav_path: Path, bases, caps, starts, durs, total
     n_frames = int(round(total * FPS))
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "pipe:0",
         "-i", str(wav_path),
         "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
@@ -1436,8 +1517,8 @@ def encode_video(out_mp4: Path, wav_path: Path, bases, caps, starts, durs, total
 
 def probe_video(path: Path) -> dict:
     p = subprocess.run(
-        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-        check=True, capture_output=True, text=True,
+        [FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+        check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     return json.loads(p.stdout)
 
@@ -1500,6 +1581,13 @@ def main(argv=None) -> int:
     ap.add_argument("--min-sil", type=float, default=0.28, help="이 길이(초)를 넘는 쉼만 줄임")
     ap.add_argument("--no-verify-frames", action="store_true", help="검수 프레임 추출 생략")
     args = ap.parse_args(argv)
+    _configure_console()
+    missing = _missing_tools()
+    if missing:
+        raise SystemExit(
+            "[오류] " + ", ".join(missing) + " 를 찾지 못했습니다."
+            " (Windows: `winget install Gyan.FFmpeg` 설치 후 새 PowerShell 창에서 다시 실행)"
+        )
 
     t0 = time.time()
     script, spec, meta = build_script(args.slug)
@@ -1512,6 +1600,9 @@ def main(argv=None) -> int:
     dump_dir = Path(args.dump_dir) if args.dump_dir else TMP_ROOT / slug
     dump_dir = (dump_dir if dump_dir.is_absolute() else (Path.cwd() / dump_dir)).resolve()
     cache_dir = TMP_ROOT / slug
+    # --out / --preview 로 받은 상위 폴더가 없으면 미리 만든다(Windows 포함)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    preview_png.parent.mkdir(parents=True, exist_ok=True)
 
     print(f"[1/5] 대본 준비: {meta['title']}")
     print(f"      override: {meta['override_path'] or '없음(spec 자동 생성)'}")

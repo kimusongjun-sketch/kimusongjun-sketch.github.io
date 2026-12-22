@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+
+# 노트북 워커가 로컬에서 만드는 쇼츠 렌더링 산출물 (커밋하지 않음)
+output/
+tmp/
