@@ -155,7 +155,8 @@ def make_post(site: dict, spec: dict, out: Path) -> None:
     d.text((160, 78), "가성비 팩트체크 · SmartPick", font=f_brand, fill=(255, 255, 255))
     d.text((98, 158), chip_txt, font=f_cat, fill=(255, 255, 255))
 
-    f_head, head_lines = fit_wrap(d, spec["title"], FONT_BOLD_CANDIDATES, 64, 1040, 3)
+    # 제목은 2줄 안에 들어오도록 줄인다 — 3줄이면 y=436의 추천 한 줄과 겹친다
+    f_head, head_lines = fit_wrap(d, spec["title"], FONT_BOLD_CANDIDATES, 64, 1040, 2)
     y = 238
     lh = int(f_head.size * 1.28)
     for line in head_lines:

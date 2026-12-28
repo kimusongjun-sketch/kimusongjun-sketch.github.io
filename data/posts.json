@@ -50,5 +50,18 @@
     "price_basis_date": "2026-12-25",
     "read_minutes": 7,
     "url": "posts/electric-mat-under-50k.html"
+  },
+  {
+    "slug": "powerbank-under-50k",
+    "title": "5만 원 미만 20,000mAh PD 고속충전 보조배터리 가격·성능 비교 TOP 4 (배송비 포함)",
+    "excerpt": "5만 원 미만 20,000mAh PD 고속충전 보조배터리 4종을 배송비 포함 총액으로 비교했습니다. 추천은 삼성전자 EB-P4520(42,540원), 최저가는 Morui MT-45(24,800원)입니다.",
+    "category": "디지털·충전",
+    "category_slug": "digital",
+    "emoji": "🔋",
+    "published_at": "2026-12-28",
+    "updated_at": "2026-12-28",
+    "price_basis_date": "2026-12-28",
+    "read_minutes": 8,
+    "url": "posts/powerbank-under-50k.html"
   }
 ]
