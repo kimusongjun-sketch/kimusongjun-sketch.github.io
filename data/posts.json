@@ -63,5 +63,18 @@
     "price_basis_date": "2026-12-28",
     "read_minutes": 8,
     "url": "posts/powerbank-under-50k.html"
+  },
+  {
+    "slug": "cordless-vacuum-under-100k",
+    "title": "10만 원 미만 원룸·자취용 스틱형 무선청소기 가격·성능 비교 TOP 4 (배송비 포함)",
+    "excerpt": "10만 원 미만 스틱형 무선청소기 4종을 배송비 포함 총액으로 비교했습니다. 추천은 샤오미 미홀 M11 Fit(99,000원), 최저가는 대우 DEX-KP091(49,400원)입니다.",
+    "category": "생활가전",
+    "category_slug": "home",
+    "emoji": "🧹",
+    "published_at": "2026-12-30",
+    "updated_at": "2026-12-30",
+    "price_basis_date": "2026-12-30",
+    "read_minutes": 9,
+    "url": "posts/cordless-vacuum-under-100k.html"
   }
 ]
