@@ -76,5 +76,18 @@
     "price_basis_date": "2026-12-30",
     "read_minutes": 9,
     "url": "posts/cordless-vacuum-under-100k.html"
+  },
+  {
+    "slug": "air-fryer-under-100k",
+    "title": "10만 원 미만 자취용 에어프라이어 가격·성능 비교 TOP 4 (배송비 포함)",
+    "excerpt": "10만 원 미만 에어프라이어 4종을 배송비 포함 총액으로 비교했습니다. 추천은 아이닉 iSA6L(89,000원), 최저가는 쿠쿠 CAF-N0310EW(53,640원)입니다.",
+    "category": "주방가전",
+    "category_slug": "home",
+    "emoji": "🍟",
+    "published_at": "2027-01-01",
+    "updated_at": "2027-01-01",
+    "price_basis_date": "2027-01-01",
+    "read_minutes": 9,
+    "url": "posts/air-fryer-under-100k.html"
   }
 ]
